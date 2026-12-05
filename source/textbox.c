@@ -701,6 +701,8 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
     enum HighlightType hl;
     BOOL is_heading = FALSE;
     int sym_col = -1;
+    unsigned char sym_char = 0;
+    int sym_vis_col = 0;
 
     /* ------ make sure y is inside the window ----- */
     if (y < wnd->wtop || y >= wnd->wtop+ClientHeight(wnd))
@@ -739,8 +741,10 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
             int k = 0;
             while (svlp[k] == ' ' || svlp[k] == '	')
                 k++;
-            if (svlp[k] == '-' || svlp[k] == '*')
+            if (svlp[k] == '-' || svlp[k] == '*') {
                 sym_col = k;
+                sym_char = svlp[k];
+            }
         }
     } else if (hl == HL_HOLIDIA) {
         if (svlp[0] == '*') {
@@ -749,8 +753,18 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
             int k = 0;
             while (svlp[k] == ' ' || svlp[k] == '	')
                 k++;
-            if (svlp[k] == '-')
+            if (svlp[k] == '-') {
                 sym_col = k;
+                sym_char = svlp[k];
+            }
+        }
+    }
+    if (sym_col >= 0) {
+        for (i = 0; i < sym_col; i++) {
+            if (svlp[i] == '	')
+                sym_vis_col = (sym_vis_col / SysConfig.EditorTabSize + 1) * SysConfig.EditorTabSize;
+            else
+                sym_vis_col++;
         }
     }
 
@@ -792,21 +806,28 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
                     /* ---- the block ends on this line ---- */
                     blkend = bec;
             }
-			if (blkend == 0 && lnlen == 0)	{
-				strcpy(lp, " ");
-				blkend++;
-			}
-            /* ----- insert the reset color token ----- */
-            memmove(lp+blkend+1,lp+blkend,strlen(lp+blkend)+1);
-            lp[blkend] = RESETCOLOR;
-            /* ----- insert the change color token ----- */
-            memmove(lp+blkbeg+3,lp+blkbeg,strlen(lp+blkbeg)+1);
-            lp[blkbeg] = CHANGECOLOR;
-            /* ----- insert the color tokens ----- */
-            SetReverseColor(wnd);
-            lp[blkbeg+1] = foreground | 0x80;
-            lp[blkbeg+2] = background | 0x80;
-            lnlen += 4;
+            if (blkbeg > lnlen)
+                blkbeg = lnlen;
+            if (blkend > lnlen)
+                blkend = lnlen;
+            if (blkend == 0 && lnlen == 0 && by < bel) {
+                strcpy((char *)lp, " ");
+                blkend++;
+                lnlen++;
+            }
+            if (blkbeg < blkend) {
+                /* ----- insert the reset color token ----- */
+                memmove(lp+blkend+1,lp+blkend,strlen((char *)lp+blkend)+1);
+                lp[blkend] = RESETCOLOR;
+                /* ----- insert the change color token ----- */
+                memmove(lp+blkbeg+3,lp+blkbeg,strlen((char *)lp+blkbeg)+1);
+                lp[blkbeg] = CHANGECOLOR;
+                /* ----- insert the color tokens ----- */
+                SetReverseColor(wnd);
+                lp[blkbeg+1] = foreground | 0x80;
+                lp[blkbeg+2] = background | 0x80;
+                lnlen += 4;
+            }
         }
     }
     /* - make sure left margin doesn't overlap color change - */
@@ -908,15 +929,9 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
         }
 
         if (sym_col >= 0) {
-            int vis_col = 0;
-            for (i = 0; i < sym_col; i++) {
-                if (svlp[i] == '	')
-                    vis_col = (vis_col / SysConfig.EditorTabSize + 1) * SysConfig.EditorTabSize;
-                else
-                    vis_col++;
-            }
+            int vis_col = sym_vis_col;
             {
-                int scr_col = vis_col - wnd->wleft;
+                int scr_col = vis_col - wnd->wleft - RectLeft(rc);
                 if (scr_col >= 0 && scr_col < RectWidth(rc)) {
                     BOOL is_selected = FALSE;
                     if (TextBlockMarked(wnd)) {
@@ -946,8 +961,12 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
                         unsigned char *p = line + dif;
                         int curr_vis = 0;
                         while (*p && curr_vis < scr_col) {
-                            if (*p == CHANGECOLOR)
-                                p += 3;
+                            if (*p == CHANGECOLOR) {
+                                if (p[1] && p[2])
+                                    p += 3;
+                                else
+                                    break;
+                            }
                             else if (*p == RESETCOLOR)
                                 p++;
                             else {
@@ -955,8 +974,17 @@ void WriteTextLine(WINDOW wnd, RECT *rcc, int y, BOOL reverse)
                                 curr_vis++;
                             }
                         }
-                        if (*p == svlp[sym_col]) {
-                            unsigned char sym_char = *p;
+                        while (*p == CHANGECOLOR || *p == RESETCOLOR) {
+                            if (*p == CHANGECOLOR) {
+                                if (p[1] && p[2])
+                                    p += 3;
+                                else
+                                    break;
+                            }
+                            else
+                                p++;
+                        }
+                        if (*p == sym_char && strlen((char *)line) + 4 < sizeof(line)) {
                             memmove(p + 5, p + 1, strlen((char *)p + 1) + 1);
                             p[0] = CHANGECOLOR;
                             p[1] = LIGHTCYAN | 0x80;
